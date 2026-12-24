@@ -1,0 +1,142 @@
+name: okabe-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: "2.62"
+  SOURCE_URL: https://downloads.sourceforge.net/project/keepass/KeePass%202.x/2.62/KeePass-2.62-Source.zip
+  SOURCE_SHA256: 9c07b0539a013ee5e22b26fd806e472c1858bc2f3f7b3b4406f4404774263ac0
+  # The author's own build. Used only on this runner, to check that both programs read each other's files.
+  OFFICIAL_URL: https://downloads.sourceforge.net/project/keepass/KeePass%202.x/2.62/KeePass-2.62.zip
+  OFFICIAL_SHA256: 49b008e4ca9e9db9cb22e1173ec0f7676235b5309d7b47213cf81010cd1bbeed
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Get this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get the author's source zip and check its sha256
+        shell: bash
+        run: |
+          curl -fsSL --retry 5 --retry-delay 10 -o source.zip "$SOURCE_URL"
+          echo "$SOURCE_SHA256 *source.zip" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-delay 10 -o official.zip "$OFFICIAL_URL"
+          echo "$OFFICIAL_SHA256 *official.zip" | sha256sum -c -
+          mkdir src official test
+          7z x -y -osrc source.zip > /dev/null
+          7z x -y -oofficial official.zip > /dev/null
+
+      - name: Remove the prebuilt library and the dummy signing keys, so they cannot be used
+        shell: bash
+        run: |
+          rm -rf src/Build/KeePassLib_Distrib
+          find src -name '*.pfx' -delete
+          left=$(find src \( -iname '*.dll' -o -iname '*.exe' -o -iname '*.lib' -o -iname '*.pfx' \) | wc -l)
+          test "$left" -eq 0
+
+      - name: Apply the Okabe patch
+        shell: bash
+        run: |
+          python -I okabe/patch.py src
+          if grep -rn 'UpdateCheckEx.Run(false' src/KeePass --include=*.cs; then exit 1; fi
+          test "$(grep -rn 'UpdateCheckEx.Run(' src/KeePass --include=*.cs | wc -l)" -eq 1
+          if grep -n '"CheckForUpdate"' src/KeePass/Forms/OptionsForm.cs; then exit 1; fi
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $msb = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          foreach ($plat in 'Win32', 'x64') {
+            & $msb src/KeePassLibN/KeePassLibN.vcxproj /t:Rebuild /nologo /v:m /p:Configuration=Release /p:Platform=$plat "/p:OutDir=$PWD\native\$plat\"
+            if ($LASTEXITCODE -ne 0) { throw "KeePassLibN $plat failed" }
+          }
+          & $msb src/KeePass/KeePass_N48.csproj /t:Rebuild /nologo /v:m /p:Configuration=Release /p:Platform=AnyCPU
+          if ($LASTEXITCODE -ne 0) { throw 'KeePass failed' }
+
+      - name: Collect the portable folder
+        shell: bash
+        run: |
+          find native src/Build -type f
+          mkdir -p app/Languages app/Plugins app/XSL
+          cp src/Build/KeePass/Release/KeePass.exe src/Build/KeePass/Release/KeePass.XmlSerializers.dll app/
+          cp "$(find native/x64 -name '*.dll')" app/KeePassLibN.x64.dll
+          cp "$(find native/Win32 -name '*.dll')" app/KeePassLibN.x32.dll
+          cp okabe/KeePass.exe.config okabe/KeePass.config.xml app/
+          cp src/Ext/XSL/*.xsl app/XSL/
+          cp src/Docs/License.txt app/License.txt
+          cp README.md app/README-Okabe.md
+          cp -r app gui
+
+      - name: No signature is claimed
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem app -Include *.exe, *.dll -Recurse) {
+            $s = (Get-AuthenticodeSignature $f).Status
+            "$($f.Name): $s"
+            if ($s -ne 'NotSigned') { throw 'unexpected signature' }
+          }
+          $n = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path app/KeePass.exe))
+          $n.FullName
+          if ($n.GetPublicKeyToken().Length) { throw 'a strong name is present' }
+
+      - name: Database tests, our build
+        shell: pwsh
+        run: |
+          $x64 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          $x86 = "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
+          $app = (Resolve-Path app).Path; $off = (Resolve-Path official).Path
+          function T($ps, $mode, $exe, $dir, [switch]$NoNative) {
+            Write-Host "=== $mode with $exe in $dir (NoNative=$NoNative)"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'okabe/kdbx-test.ps1', '-Mode', $mode, '-App', $exe, '-Dir', (Resolve-Path $dir).Path)
+            if ($NoNative) { $a += '-NoNative' }
+            & $ps @a
+            if ($LASTEXITCODE -ne 0) { throw "test failed: $mode $exe" }
+          }
+          T $x64 write $app test/ours          # save, close, reopen, read back
+          T $x64 read  $app test/ours          # again in a fresh process
+          T $x64 read  $app test/ours -NoNative
+          T $x86 read  $app test/ours
+          T $x64 write $app test/ours-managed -NoNative
+          T $x64 read  $app test/ours-managed
+          T $x86 write $app test/ours-x86
+          T $x64 read  $app test/ours-x86
+          T $x64 read  $off test/ours          # the author's KeePass 2.62 reads our files
+          T $x64 read  $off test/ours-managed
+          T $x64 write $off test/official
+          T $x64 read  $app test/official      # we read the author's files
+
+      - name: Start the program
+        shell: powershell
+        run: |
+          ./okabe/gui-test.ps1 -App (Resolve-Path gui).Path -Db "$PWD\test\gui.kdbx" -Shot "$PWD\shot.png"
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-screenshot
+          path: shot.png
+          if-no-files-found: ignore
+
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir out
+          mv app KeePass-okabe
+          n="KeePass-$VERSION-okabe-run${GITHUB_RUN_NUMBER}-portable-win.zip"
+          7z a -tzip "out/$n" KeePass-okabe > /dev/null
+          (cd out && sha256sum *.zip | tee SHA256SUMS.txt)
+          (cd KeePass-okabe && find . -type f -exec sha256sum {} +)
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: KeePass-okabe
+          path: out/
