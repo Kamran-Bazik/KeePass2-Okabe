@@ -25,7 +25,8 @@ if ($OldExe) {
 } else {
   if (Test-Path $cfg) { throw 'the zip must not hold KeePass.config.xml' }
   # A small plugin: it asks for the assembly "KeePass", as every plugin does, and notes which file it got.
-  Add-Type -OutputAssembly $dll -ReferencedAssemblies $exe, System.Windows.Forms, System.Drawing -TypeDefinition @'
+  $cs = Join-Path $env:TEMP 'OkabeTest.cs'
+  Set-Content $cs @'
 [assembly: System.Reflection.AssemblyProduct("KeePass Plugin")]
 [assembly: System.Reflection.AssemblyTitle("OkabeTest")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
@@ -39,6 +40,8 @@ namespace OkabeTest {
   }
 }
 '@
+  & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library "/out:$dll" "/r:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll $cs
+  if ($LASTEXITCODE) { throw 'the test plugin did not compile' }
 }
 $k = New-Object KeePassLib.Keys.CompositeKey
 $k.AddUserKey((New-Object KeePassLib.Keys.KcpPassword('gui-throwaway')))
