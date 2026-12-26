@@ -55,3 +55,44 @@ edit("KeePass/KeePass_N48.csproj",
 edit("KeePass/KeePass_N48.csproj",
      " /compiler:/keycontainer:VS_KEY_8C26407DBC890166 /compiler:/delaysign-</PostBuildEvent>",
      "</PostBuildEvent>")
+
+# 4. The exe file is KeePass-Okabe.exe (the assembly inside is still named KeePass, as plugins expect).
+#    Settings keep their file names, so a new build finds the settings of an older one in the same folder.
+edit("KeePass/App/Configuration/AppConfigSerializer.cs",
+     """						strFile = strFile.Substring(0, strFile.Length - 4);
+				}
+""",
+     """						strFile = UrlUtil.GetFileDirectory(strFile, true, false) +
+							PwDefs.ShortProductName; // Okabe: not the name of the exe
+				}
+""")
+#    The zip brings its settings as KeePass.config.default.xml, read only while there is no KeePass.config.xml.
+#    So unzipping over an older copy can't replace the user's settings.
+edit("KeePass/App/Configuration/AppConfigSerializer.cs",
+     """			AppConfigEx cfgGlobal = Load(g_strGlobalConfigFile, xdEnforced);
+""",
+     """			AppConfigEx cfgGlobal = Load(g_strGlobalConfigFile, xdEnforced);
+			if((cfgGlobal == null) && !File.Exists(g_strGlobalConfigFile)) // Okabe
+				cfgGlobal = Load(UrlUtil.GetFileDirectory(g_strGlobalConfigFile,
+					true, false) + PwDefs.ShortProductName + ".config.default.xml", xdEnforced);
+""")
+edit("KeePass/App/AppDefs.cs",
+     'public static readonly string Program = "KeePass.exe";',
+     'public static readonly string Program = "KeePass-Okabe.exe";')
+edit("KeePass/Plugins/PluginManager.cs",
+     "				AppDefs.FileNames.Program, AppDefs.FileNames.XmlSerializers,\n",
+     "				AppDefs.FileNames.Program, \"KeePass.exe\", AppDefs.FileNames.XmlSerializers,\n")
+edit("KeePass/App/AppHelp.cs",
+     """					g_strLocalHelpFile = UrlUtil.StripExtension(
+						WinUtil.GetExecutable()) + ".chm";
+""",
+     """					g_strLocalHelpFile = UrlUtil.GetFileDirectory(
+						WinUtil.GetExecutable(), true, false) + "KeePass.chm";
+""")
+edit("KeePass/App/Configuration/AceIntegration.cs", r'{APPDIR}\\KeePass.exe', r'{APPDIR}\\KeePass-Okabe.exe')
+edit("KeePass/App/Configuration/AceIntegration.cs", '{APPDIR}/KeePass.exe', '{APPDIR}/KeePass-Okabe.exe')
+#    Plugins ask .NET for "KeePass"; answer with the running program. This is upstream's own code for its test builds.
+#    (KeePass-Okabe.exe.config says the same, so that an old KeePass.exe in the folder is not picked instead.)
+for after in ("		private static bool g_bAsmResReg = false;\n", "			if(!g_bAsmResReg)\n",
+              "			if(g_bAsmResReg)\n", "		private static Assembly AssemblyResolve("):
+    edit("KeePass/Program.cs", "#if KP_DEVSNAP\n" + after, "#if true // Okabe\n" + after)

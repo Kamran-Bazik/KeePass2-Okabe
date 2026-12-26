@@ -47,6 +47,7 @@ jobs:
           if grep -rn 'UpdateCheckEx.Run(false' src/KeePass --include=*.cs; then exit 1; fi
           test "$(grep -rn 'UpdateCheckEx.Run(' src/KeePass --include=*.cs | wc -l)" -eq 1
           if grep -n '"CheckForUpdate"' src/KeePass/Forms/OptionsForm.cs; then exit 1; fi
+          python -I okabe/look.py src look-originals
 
       - name: Build
         shell: pwsh
@@ -64,13 +65,16 @@ jobs:
         run: |
           find native src/Build -type f
           mkdir -p app/Languages app/Plugins app/XSL
-          cp src/Build/KeePass/Release/KeePass.exe src/Build/KeePass/Release/KeePass.XmlSerializers.dll app/
+          cp src/Build/KeePass/Release/KeePass.exe app/KeePass-Okabe.exe
+          cp src/Build/KeePass/Release/KeePass.XmlSerializers.dll app/
           cp "$(find native/x64 -name '*.dll')" app/KeePassLibN.x64.dll
           cp "$(find native/Win32 -name '*.dll')" app/KeePassLibN.x32.dll
-          cp okabe/KeePass.exe.config okabe/KeePass.config.xml app/
+          cp okabe/KeePass-Okabe.exe.config okabe/KeePass.config.default.xml app/
           cp src/Ext/XSL/*.xsl app/XSL/
           cp src/Docs/License.txt app/License.txt
           cp README.md app/README-Okabe.md
+          test ! -e app/KeePass.exe && test ! -e app/KeePass.config.xml
+          python -I okabe/check_exe.py app/KeePass-Okabe.exe --icon src/KeePass/KeePass.ico --inside app/KeePass-Okabe.exe src/KeePass/Resources/Icons/{KeePass,QuadNormal,QuadLocked}.ico src/KeePass/Resources/Data/Images_App_HighRes.bin
           cp -r app gui
 
       - name: No signature is claimed
@@ -81,7 +85,7 @@ jobs:
             "$($f.Name): $s"
             if ($s -ne 'NotSigned') { throw 'unexpected signature' }
           }
-          $n = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path app/KeePass.exe))
+          $n = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path app/KeePass-Okabe.exe))
           $n.FullName
           if ($n.GetPublicKeyToken().Length) { throw 'a strong name is present' }
 
@@ -115,14 +119,19 @@ jobs:
       - name: Start the program
         shell: powershell
         run: |
-          ./okabe/gui-test.ps1 -App (Resolve-Path gui).Path -Db "$PWD\test\gui.kdbx" -Shot "$PWD\shot.png"
+          $app = (Resolve-Path gui).Path
+          ./okabe/gui-test.ps1 -App $app -Db "$PWD\test\gui.kdbx" -Shot "$PWD\shot.png"
+          # Again over an older copy: settings are there already and the old exe is still in the folder.
+          # First an old unsigned build (same identity as ours), then the author's signed exe.
+          ./okabe/gui-test.ps1 -App $app -Db "$PWD\test\gui.kdbx" -Shot "$PWD\shot2.png" -OldExe "$app\KeePass-Okabe.exe"
+          ./okabe/gui-test.ps1 -App $app -Db "$PWD\test\gui.kdbx" -Shot "$PWD\shot3.png" -OldExe (Resolve-Path official\KeePass.exe).Path
 
       - name: Keep the screenshot
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gui-screenshot
-          path: shot.png
+          path: shot*.png
           if-no-files-found: ignore
 
       - name: Pack

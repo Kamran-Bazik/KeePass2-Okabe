@@ -1,8 +1,10 @@
 # Test databases only: random entries and a throwaway password. Runs in Windows PowerShell 5.1 (.NET Framework).
-#   -Mode write|read   -App <folder with KeePass.exe>   -Dir <test folder>   [-NoNative]
+#   -Mode write|read   -App <folder with KeePass-Okabe.exe or the author's KeePass.exe>   -Dir <test folder>   [-NoNative]
 param([string]$Mode, [string]$App, [string]$Dir, [switch]$NoNative)
 $ErrorActionPreference = 'Stop'
-$asm = [Reflection.Assembly]::LoadFrom((Join-Path $App 'KeePass.exe'))
+$exe = Join-Path $App 'KeePass-Okabe.exe'
+if (-not (Test-Path $exe)) { $exe = Join-Path $App 'KeePass.exe' }
+$asm = [Reflection.Assembly]::LoadFrom($exe)
 "{0} | {1}-bit | {2} | native={3}" -f $Mode, (8 * [IntPtr]::Size), $asm.FullName, (-not $NoNative)
 [KeePassLib.Native.NativeLib]::AllowNative = -not $NoNative
 [KeePassLib.Cryptography.SelfTest]::Perform()   # KeePass's own test vectors; throws when one is wrong
